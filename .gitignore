@@ -18,3 +18,7 @@ local.properties
 *.tflite
 *.ort
 app/src/main/assets/models/
+*.onnx.data
+
+tools/.venv/
+tools/__pycache__/
