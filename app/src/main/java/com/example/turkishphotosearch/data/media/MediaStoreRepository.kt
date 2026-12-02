@@ -15,7 +15,8 @@ class MediaStoreRepository(private val context: Context) {
         val projection = arrayOf(
             MediaStore.Images.Media._ID,
             MediaStore.Images.Media.DISPLAY_NAME,
-            MediaStore.Images.Media.DATE_ADDED
+            MediaStore.Images.Media.DATE_ADDED,
+            MediaStore.Images.Media.DATE_MODIFIED
         )
 
         val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} DESC"
@@ -30,11 +31,13 @@ class MediaStoreRepository(private val context: Context) {
             val idColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
             val nameColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
             val dateColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_ADDED)
+            val modifiedColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_MODIFIED)
 
             while (cursor.moveToNext()) {
                 val id = cursor.getLong(idColumn)
                 val name = cursor.getString(nameColumn) ?: "isimsiz"
                 val dateAdded = cursor.getLong(dateColumn)
+                val dateModified = cursor.getLong(modifiedColumn)
                 val contentUri = ContentUris.withAppendedId(collection, id)
 
                 photos.add(
@@ -42,7 +45,8 @@ class MediaStoreRepository(private val context: Context) {
                         id = id,
                         uri = contentUri,
                         displayName = name,
-                        dateAdded = dateAdded
+                        dateAdded = dateAdded,
+                        dateModified = dateModified
                     )
                 )
             }
