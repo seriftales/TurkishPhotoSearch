@@ -2,8 +2,9 @@ package com.example.turkishphotosearch.data.local
 
 import androidx.room.Dao
 import androidx.room.Query
+import androidx.room.Transaction
 import androidx.room.Upsert
-
+import kotlinx.coroutines.flow.Flow
 
 data class IndexedPhotoMetadata(
     val mediaStoreId: Long,
@@ -29,6 +30,17 @@ interface PhotoIndexDao {
     @Query("SELECT COUNT(*) FROM photo_index")
     suspend fun getIndexedCount(): Int
 
+    @Query("SELECT COUNT(*) FROM photo_index")
+    fun observeIndexedCount(): Flow<Int>
+
     @Query("DELETE FROM photo_index WHERE mediaStoreId IN (:ids)")
     suspend fun deleteByIds(ids: List<Long>)
+
+    @Transaction
+    suspend fun deleteByIdsChunked(ids: List<Long>, chunkSize: Int = 500) {
+        if (ids.isEmpty()) return
+        ids.chunked(chunkSize).forEach { chunk ->
+            deleteByIds(chunk)
+        }
+    }
 }

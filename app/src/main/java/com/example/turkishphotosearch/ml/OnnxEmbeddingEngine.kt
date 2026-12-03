@@ -18,7 +18,10 @@ import kotlin.math.sqrt
 class OnnxEmbeddingEngine(
     context: Context,
     private val intraOpThreads: Int = 2,
-) {
+) : EmbeddingEngine {
+
+    override val embeddingDimension: Int = EMBEDDING_DIM
+
     private val appContext = context.applicationContext
     private val modelStorage = AssetModelStorage(appContext)
     private val env: OrtEnvironment = OrtEnvironment.getEnvironment()
@@ -29,10 +32,10 @@ class OnnxEmbeddingEngine(
     private var textSession: OrtSession? = null
     private var visionSession: OrtSession? = null
 
-    suspend fun encodeText(query: String): FloatArray = withContext(Dispatchers.Default) {
+    override suspend fun encodeText(turkishQuery: String): FloatArray = withContext(Dispatchers.Default) {
         sessionMutex.withLock {
             val tok = getOrLoadTokenizer()
-            val encoded = tok.tokenize(query)
+            val encoded = tok.tokenize(turkishQuery)
             val session = getOrOpenTextSessionLocked()
 
             val shape = longArrayOf(1L, MAX_SEQ_LENGTH.toLong())
@@ -44,25 +47,26 @@ class OnnxEmbeddingEngine(
                     )
                     session.run(inputs).use { result ->
                         val raw = result[0].value as Array<FloatArray>
-                        l2Normalize(raw[0])
+                        l2NormalizeStrict(raw[0])
                     }
                 }
             }
         }
     }
 
+    override suspend fun encodeImage(bitmap: Bitmap): FloatArray = withContext(Dispatchers.Default) {
+        val pixels = BitmapImageLoader.bitmapTo224x224Argb(bitmap)
+        encodeArgbPixels(pixels)
+    }
+
+    suspend fun encodeBitmap(bitmap: Bitmap): FloatArray = encodeImage(bitmap)
+
     suspend fun encodeImage(uri: Uri): FloatArray = withContext(Dispatchers.Default) {
         val pixels = BitmapImageLoader.load224x224ArgbPixels(appContext, uri)
         encodeArgbPixels(pixels)
     }
 
-    suspend fun encodeBitmap(bitmap: Bitmap): FloatArray = withContext(Dispatchers.Default) {
-        val pixels = BitmapImageLoader.bitmapTo224x224Argb(bitmap)
-        encodeArgbPixels(pixels)
-    }
-
     private suspend fun encodeArgbPixels(pixels: IntArray): FloatArray = sessionMutex.withLock {
-        // NOT: Faz 4A'daki ClipImagePreprocessor metod adin farkliysa burayi kendi metod adinla eslestir
         val tensorData: FloatArray = ClipImagePreprocessor.argbPixelsToNchwTensor(pixels)
         val session = getOrOpenVisionSessionLocked()
 
@@ -70,8 +74,15 @@ class OnnxEmbeddingEngine(
         OnnxTensor.createTensor(env, FloatBuffer.wrap(tensorData), shape).use { pixelTensor ->
             session.run(mapOf("pixel_values" to pixelTensor)).use { result ->
                 val raw = result[0].value as Array<FloatArray>
-                l2Normalize(raw[0])
+                l2NormalizeStrict(raw[0])
             }
+        }
+    }
+
+
+    suspend fun releaseVisionSession() = withContext(Dispatchers.IO) {
+        sessionMutex.withLock {
+            closeVisionSessionLocked()
         }
     }
 
@@ -92,7 +103,6 @@ class OnnxEmbeddingEngine(
 
     private fun getOrOpenTextSessionLocked(): OrtSession {
         textSession?.let { return it }
-        // RAM disiplini: Text acilmadan once Vision kapatilir
         closeVisionSessionLocked()
         val modelFile = modelStorage.ensureModelFile(TEXT_MODEL_ASSET)
         return createSession(modelFile.absolutePath).also { textSession = it }
@@ -100,7 +110,6 @@ class OnnxEmbeddingEngine(
 
     private fun getOrOpenVisionSessionLocked(): OrtSession {
         visionSession?.let { return it }
-        // RAM disiplini: Vision acilmadan once Text kapatilir
         closeTextSessionLocked()
         val modelFile = modelStorage.ensureModelFile(VISION_MODEL_ASSET)
         return createSession(modelFile.absolutePath).also { visionSession = it }
@@ -124,7 +133,7 @@ class OnnxEmbeddingEngine(
         visionSession = null
     }
 
-    private fun l2Normalize(vector: FloatArray): FloatArray {
+    private fun l2NormalizeStrict(vector: FloatArray): FloatArray {
         require(vector.size == EMBEDDING_DIM) { "Beklenmeyen vektor boyutu: ${vector.size}" }
         var sumSq = 0.0
         for (v in vector) {
@@ -133,14 +142,24 @@ class OnnxEmbeddingEngine(
         }
         val norm = sqrt(sumSq).toFloat()
         require(norm > 0f) { "Sifir normlu vektor uretildi!" }
-        return FloatArray(vector.size) { i -> vector[i] / norm }
+        return VectorMath.l2Normalize(vector)
     }
 
     companion object {
         const val EMBEDDING_DIM = 512
         const val MAX_SEQ_LENGTH = 128
+        const val MODEL_VERSION = "clip-vit-b32-multilingual-v1-int8"
         const val VOCAB_ASSET = "vocab.txt"
         const val TEXT_MODEL_ASSET = "text_int8.onnx"
         const val VISION_MODEL_ASSET = "vision_int8.onnx"
+
+        @Volatile
+        private var INSTANCE: OnnxEmbeddingEngine? = null
+
+        fun getInstance(context: Context): OnnxEmbeddingEngine {
+            return INSTANCE ?: synchronized(this) {
+                INSTANCE ?: OnnxEmbeddingEngine(context.applicationContext).also { INSTANCE = it }
+            }
+        }
     }
 }
