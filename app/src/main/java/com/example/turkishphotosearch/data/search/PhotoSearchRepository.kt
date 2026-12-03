@@ -2,7 +2,9 @@ package com.example.turkishphotosearch.data.search
 
 import android.content.Context
 import android.os.SystemClock
+import android.util.Log
 import com.example.turkishphotosearch.data.local.AppDatabase
+import com.example.turkishphotosearch.ml.AdaptiveFilterConfig
 import com.example.turkishphotosearch.ml.IndexedVector
 import com.example.turkishphotosearch.ml.OnnxEmbeddingEngine
 import com.example.turkishphotosearch.ml.SearchMatch
@@ -12,6 +14,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.Locale
 
 data class SearchExecutionResult(
     val matches: List<SearchMatch>,
@@ -32,8 +35,7 @@ class PhotoSearchRepository(context: Context) {
 
     suspend fun search(
         query: String,
-        minScore: Float = DEFAULT_MIN_SCORE,
-        topK: Int = DEFAULT_TOP_K
+        filterConfig: AdaptiveFilterConfig = DEFAULT_FILTER_CONFIG
     ): SearchExecutionResult {
         val startMs = SystemClock.elapsedRealtime()
         val vectors = loadVectorsCached()
@@ -46,17 +48,37 @@ class PhotoSearchRepository(context: Context) {
         }
 
         val queryEmbedding = embeddingEngine.encodeText(query)
-        val matches = withContext(Dispatchers.Default) {
-            searchEngine.search(
+        val detailed = withContext(Dispatchers.Default) {
+            searchEngine.searchAdaptive(
                 queryEmbedding = queryEmbedding,
                 indexedPhotos = vectors,
-                minScore = minScore,
-                topK = topK
+                config = filterConfig
             )
         }
 
+        val d = detailed.diagnostics
+        val top5Text = d.top5Scores.joinToString(",") {
+            String.format(Locale.US, "%.4f", it)
+        }
+        Log.i(
+            TAG,
+            String.format(
+                Locale.US,
+                "q='%s' | n=%d | thr=%.4f | passed=%d | med=%.4f madS=%.4f max=%.4f | rz1=%.2f | top5=[%s]",
+                query,
+                d.totalEvaluated,
+                d.effectiveThreshold,
+                detailed.matches.size,
+                d.median,
+                d.madSigma,
+                d.max,
+                d.top1RobustZ,
+                top5Text
+            )
+        )
+
         return SearchExecutionResult(
-            matches = matches,
+            matches = detailed.matches,
             searchedPhotoCount = vectors.size,
             elapsedMs = SystemClock.elapsedRealtime() - startMs
         )
@@ -90,7 +112,7 @@ class PhotoSearchRepository(context: Context) {
     }
 
     companion object {
-        const val DEFAULT_MIN_SCORE = 0.20f
-        const val DEFAULT_TOP_K = 50
+        private const val TAG = "SearchCalibration"
+        val DEFAULT_FILTER_CONFIG = AdaptiveFilterConfig()
     }
 }

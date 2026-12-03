@@ -1,5 +1,8 @@
 package com.example.turkishphotosearch.ml
 
+import kotlin.math.abs
+import kotlin.math.sqrt
+
 class IndexedVector(
     val mediaStoreId: Long,
     val embedding: FloatArray
@@ -10,6 +13,32 @@ data class SearchMatch(
     val score: Float
 )
 
+data class AdaptiveFilterConfig(
+    val hardMinScore: Float = 0.22f,
+    val madMultiplier: Float = 1.6f,
+    val dropFromTop: Float = 0.020f,
+    val minSampleSizeForStats: Int = 20,
+    val topK: Int = 30
+)
+
+data class SearchDiagnostics(
+    val totalEvaluated: Int,
+    val effectiveThreshold: Float,
+    val min: Float,
+    val median: Float,
+    val mean: Float,
+    val std: Float,
+    val madSigma: Float,
+    val max: Float,
+    val top1ZScore: Float,
+    val top1RobustZ: Float,
+    val top5Scores: List<Float>
+)
+
+data class SearchDetailedResult(
+    val matches: List<SearchMatch>,
+    val diagnostics: SearchDiagnostics
+)
 
 class SemanticSearchEngine {
 
@@ -19,19 +48,162 @@ class SemanticSearchEngine {
         minScore: Float = 0.20f,
         topK: Int = 50
     ): List<SearchMatch> {
-        return indexedPhotos
-            .map { photo ->
-                val similarity = VectorMath.cosineSimilarity(
-                    queryEmbedding,
-                    photo.embedding
-                )
-                SearchMatch(
-                    mediaStoreId = photo.mediaStoreId,
-                    score = similarity
-                )
-            }
+        return searchDetailed(
+            queryEmbedding = queryEmbedding,
+            indexedPhotos = indexedPhotos,
+            minScore = minScore,
+            topK = topK
+        ).matches
+    }
+
+    fun searchDetailed(
+        queryEmbedding: FloatArray,
+        indexedPhotos: List<IndexedVector>,
+        minScore: Float = 0.20f,
+        topK: Int = 50
+    ): SearchDetailedResult {
+        if (indexedPhotos.isEmpty()) {
+            return SearchDetailedResult(
+                matches = emptyList(),
+                diagnostics = emptyDiagnostics(minScore)
+            )
+        }
+
+        val allMatches = rankAll(queryEmbedding, indexedPhotos)
+        val diagnostics = computeDiagnostics(allMatches, effectiveThreshold = minScore)
+        val filtered = allMatches
             .filter { it.score >= minScore }
-            .sortedByDescending { it.score }
             .take(topK)
+
+        return SearchDetailedResult(
+            matches = filtered,
+            diagnostics = diagnostics
+        )
+    }
+
+    fun searchAdaptive(
+        queryEmbedding: FloatArray,
+        indexedPhotos: List<IndexedVector>,
+        config: AdaptiveFilterConfig = AdaptiveFilterConfig()
+    ): SearchDetailedResult {
+        if (indexedPhotos.isEmpty()) {
+            return SearchDetailedResult(
+                matches = emptyList(),
+                diagnostics = emptyDiagnostics(config.hardMinScore)
+            )
+        }
+
+        val allMatches = rankAll(queryEmbedding, indexedPhotos)
+        val prelim = computeDiagnostics(allMatches, effectiveThreshold = config.hardMinScore)
+
+        val dropThreshold = prelim.max - config.dropFromTop
+        val statThreshold = if (prelim.totalEvaluated >= config.minSampleSizeForStats) {
+            prelim.median + config.madMultiplier * prelim.madSigma
+        } else {
+            Float.NEGATIVE_INFINITY
+        }
+
+        val effectiveThreshold = maxOf(
+            config.hardMinScore,
+            dropThreshold,
+            statThreshold
+        )
+
+        val filtered = allMatches
+            .filter { it.score >= effectiveThreshold }
+            .take(config.topK)
+
+        return SearchDetailedResult(
+            matches = filtered,
+            diagnostics = prelim.copy(effectiveThreshold = effectiveThreshold)
+        )
+    }
+
+    private fun rankAll(
+        queryEmbedding: FloatArray,
+        indexedPhotos: List<IndexedVector>
+    ): List<SearchMatch> {
+        return indexedPhotos.map { photo ->
+            val similarity = VectorMath.cosineSimilarity(
+                queryEmbedding,
+                photo.embedding
+            )
+            SearchMatch(
+                mediaStoreId = photo.mediaStoreId,
+                score = similarity
+            )
+        }.sortedByDescending { it.score }
+    }
+
+    private fun computeDiagnostics(
+        sortedDesc: List<SearchMatch>,
+        effectiveThreshold: Float
+    ): SearchDiagnostics {
+        val n = sortedDesc.size
+        val scoresAsc = FloatArray(n) { i -> sortedDesc[n - 1 - i].score }
+
+        val min = scoresAsc.first()
+        val max = scoresAsc.last()
+        val median = medianOfSorted(scoresAsc)
+
+        var sum = 0.0
+        for (s in scoresAsc) sum += s
+        val mean = (sum / n).toFloat()
+
+        var varianceSum = 0.0
+        for (s in scoresAsc) {
+            val diff = s - mean
+            varianceSum += diff * diff
+        }
+        val std = sqrt(varianceSum / n).toFloat()
+
+        val absDevs = FloatArray(n) { i -> abs(scoresAsc[i] - median) }
+        absDevs.sort()
+        val mad = medianOfSorted(absDevs)
+        val madSigma = mad * 1.4826f
+
+        val top1Z = if (std > EPSILON) (max - mean) / std else 0f
+        val top1RobustZ = if (madSigma > EPSILON) (max - median) / madSigma else 0f
+
+        return SearchDiagnostics(
+            totalEvaluated = n,
+            effectiveThreshold = effectiveThreshold,
+            min = min,
+            median = median,
+            mean = mean,
+            std = std,
+            madSigma = madSigma,
+            max = max,
+            top1ZScore = top1Z,
+            top1RobustZ = top1RobustZ,
+            top5Scores = sortedDesc.take(5).map { it.score }
+        )
+    }
+
+    private fun emptyDiagnostics(threshold: Float) = SearchDiagnostics(
+        totalEvaluated = 0,
+        effectiveThreshold = threshold,
+        min = 0f,
+        median = 0f,
+        mean = 0f,
+        std = 0f,
+        madSigma = 0f,
+        max = 0f,
+        top1ZScore = 0f,
+        top1RobustZ = 0f,
+        top5Scores = emptyList()
+    )
+
+    private fun medianOfSorted(sorted: FloatArray): Float {
+        val mid = sorted.size / 2
+        return if (sorted.size % 2 == 1) {
+            sorted[mid]
+        } else {
+            (sorted[mid - 1] + sorted[mid]) / 2f
+        }
+    }
+
+    companion object {
+        private const val EPSILON = 1e-6f
     }
 }
