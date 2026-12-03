@@ -33,6 +33,9 @@ interface PhotoIndexDao {
     @Query("SELECT COUNT(*) FROM photo_index")
     fun observeIndexedCount(): Flow<Int>
 
+    @Query("SELECT mediaStoreId FROM photo_index")
+    fun observeIndexedIds(): Flow<List<Long>>
+
     @Query("DELETE FROM photo_index WHERE mediaStoreId IN (:ids)")
     suspend fun deleteByIds(ids: List<Long>)
 

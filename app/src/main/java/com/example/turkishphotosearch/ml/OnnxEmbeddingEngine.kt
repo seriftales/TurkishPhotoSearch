@@ -46,8 +46,7 @@ class OnnxEmbeddingEngine(
                         "attention_mask" to maskTensor,
                     )
                     session.run(inputs).use { result ->
-                        val raw = result[0].value as Array<FloatArray>
-                        l2NormalizeStrict(raw[0])
+                        l2NormalizeStrict(extractFirstVector(result[0].value))
                     }
                 }
             }
@@ -73,8 +72,7 @@ class OnnxEmbeddingEngine(
         val shape = longArrayOf(1L, 3L, 224L, 224L)
         OnnxTensor.createTensor(env, FloatBuffer.wrap(tensorData), shape).use { pixelTensor ->
             session.run(mapOf("pixel_values" to pixelTensor)).use { result ->
-                val raw = result[0].value as Array<FloatArray>
-                l2NormalizeStrict(raw[0])
+                l2NormalizeStrict(extractFirstVector(result[0].value))
             }
         }
     }
@@ -95,7 +93,7 @@ class OnnxEmbeddingEngine(
 
     private fun getOrLoadTokenizer(): WordPieceTokenizer {
         tokenizer?.let { return it }
-        val lines = appContext.assets.open(VOCAB_ASSET).bufferedReader(Charsets.UTF_8).use { it.readLines() }
+        val lines = appContext.assets.open( VOCAB_ASSET).bufferedReader(Charsets.UTF_8).use { it.readLines() }
         return WordPieceTokenizer.fromVocabLines(lines, maxLength = MAX_SEQ_LENGTH).also {
             tokenizer = it
         }
@@ -131,6 +129,12 @@ class OnnxEmbeddingEngine(
     private fun closeVisionSessionLocked() {
         visionSession?.close()
         visionSession = null
+    }
+    private fun extractFirstVector(value: Any?): FloatArray {
+        val batch = value as? Array<*>
+            ?: error("ONNX ciktisi beklenen 2B dizi degil: ${value?.javaClass?.simpleName}")
+        return batch.firstOrNull() as? FloatArray
+            ?: error("ONNX cikti satiri FloatArray degil")
     }
 
     private fun l2NormalizeStrict(vector: FloatArray): FloatArray {

@@ -6,6 +6,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.workDataOf
+import com.example.turkishphotosearch.data.media.PhotoItem
 import kotlinx.coroutines.flow.Flow
 import java.util.UUID
 
@@ -15,10 +16,16 @@ object IndexScheduler {
 
     fun enqueueSync(
         context: Context,
+        bucketId: Long = PhotoItem.ALL_BUCKETS_ID,
         maxPhotos: Int = PhotoIndexWorker.UNLIMITED,
     ): UUID {
         val request = OneTimeWorkRequestBuilder<PhotoIndexWorker>()
-            .setInputData(workDataOf(PhotoIndexWorker.KEY_MAX_PHOTOS to maxPhotos))
+            .setInputData(
+                workDataOf(
+                    PhotoIndexWorker.KEY_BUCKET_ID to bucketId,
+                    PhotoIndexWorker.KEY_MAX_PHOTOS to maxPhotos
+                )
+            )
             .build()
 
         WorkManager.getInstance(context.applicationContext)

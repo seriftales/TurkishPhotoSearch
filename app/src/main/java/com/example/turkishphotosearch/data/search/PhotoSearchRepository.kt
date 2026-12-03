@@ -1,6 +1,7 @@
 package com.example.turkishphotosearch.data.search
 
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.os.SystemClock
 import android.util.Log
 import com.example.turkishphotosearch.data.local.AppDatabase
@@ -35,11 +36,18 @@ class PhotoSearchRepository(context: Context) {
 
     suspend fun search(
         query: String,
+        allowedMediaStoreIds: Set<Long>? = null,
         filterConfig: AdaptiveFilterConfig = DEFAULT_FILTER_CONFIG
     ): SearchExecutionResult {
         val startMs = SystemClock.elapsedRealtime()
-        val vectors = loadVectorsCached()
-        if (vectors.isEmpty()) {
+        val allVectors = loadVectorsCached()
+        val targetVectors = if (allowedMediaStoreIds != null) {
+            allVectors.filter { it.mediaStoreId in allowedMediaStoreIds }
+        } else {
+            allVectors
+        }
+
+        if (targetVectors.isEmpty()) {
             return SearchExecutionResult(
                 matches = emptyList(),
                 searchedPhotoCount = 0,
@@ -51,35 +59,38 @@ class PhotoSearchRepository(context: Context) {
         val detailed = withContext(Dispatchers.Default) {
             searchEngine.searchAdaptive(
                 queryEmbedding = queryEmbedding,
-                indexedPhotos = vectors,
+                indexedPhotos = targetVectors,
                 config = filterConfig
             )
         }
 
-        val d = detailed.diagnostics
-        val top5Text = d.top5Scores.joinToString(",") {
-            String.format(Locale.US, "%.4f", it)
-        }
-        Log.i(
-            TAG,
-            String.format(
-                Locale.US,
-                "q='%s' | n=%d | thr=%.4f | passed=%d | med=%.4f madS=%.4f max=%.4f | rz1=%.2f | top5=[%s]",
-                query,
-                d.totalEvaluated,
-                d.effectiveThreshold,
-                detailed.matches.size,
-                d.median,
-                d.madSigma,
-                d.max,
-                d.top1RobustZ,
-                top5Text
+        val isDebuggable = (appContext.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        if (isDebuggable) {
+            val d = detailed.diagnostics
+            val top5Text = d.top5Scores.joinToString(",") {
+                String.format(Locale.US, "%.4f", it)
+            }
+            Log.i(
+                TAG,
+                String.format(
+                    Locale.US,
+                    "q='%s' | n=%d | thr=%.4f | passed=%d | med=%.4f madS=%.4f max=%.4f | rz1=%.2f | top5=[%s]",
+                    query,
+                    d.totalEvaluated,
+                    d.effectiveThreshold,
+                    detailed.matches.size,
+                    d.median,
+                    d.madSigma,
+                    d.max,
+                    d.top1RobustZ,
+                    top5Text
+                )
             )
-        )
+        }
 
         return SearchExecutionResult(
             matches = detailed.matches,
-            searchedPhotoCount = vectors.size,
+            searchedPhotoCount = targetVectors.size,
             elapsedMs = SystemClock.elapsedRealtime() - startMs
         )
     }

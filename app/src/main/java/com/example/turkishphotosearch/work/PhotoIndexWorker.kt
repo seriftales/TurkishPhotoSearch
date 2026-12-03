@@ -16,12 +16,12 @@ import com.example.turkishphotosearch.data.local.IndexSyncPlanner
 import com.example.turkishphotosearch.data.local.PhotoIndexDao
 import com.example.turkishphotosearch.data.local.PhotoIndexEntity
 import com.example.turkishphotosearch.data.media.MediaStoreRepository
+import com.example.turkishphotosearch.data.media.PhotoItem
 import com.example.turkishphotosearch.ml.OnnxEmbeddingEngine
 import com.example.turkishphotosearch.ml.VectorMath
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
-
 
 class PhotoIndexWorker(
     appContext: Context,
@@ -35,6 +35,8 @@ class PhotoIndexWorker(
         }
 
         val maxPhotos = inputData.getInt(KEY_MAX_PHOTOS, UNLIMITED)
+        val targetBucketId = inputData.getLong(KEY_BUCKET_ID, PhotoItem.ALL_BUCKETS_ID)
+
         val dao = AppDatabase.getInstance(applicationContext).photoIndexDao()
         val mediaRepo = MediaStoreRepository(applicationContext)
         val planner = IndexSyncPlanner()
@@ -65,15 +67,21 @@ class PhotoIndexWorker(
                 Log.i(TAG, "Silinen ${plan.toDeleteIds.size} kayit indeksten temizlendi.")
             }
 
-            val targetIds = if (maxPhotos > 0) {
-                plan.toIndexIds.take(maxPhotos)
-            } else {
+            val bucketFilteredIds = if (targetBucketId == PhotoItem.ALL_BUCKETS_ID) {
                 plan.toIndexIds
+            } else {
+                plan.toIndexIds.filter { id -> photosById[id]?.bucketId == targetBucketId }
+            }
+
+            val targetIds = if (maxPhotos > 0) {
+                bucketFilteredIds.take(maxPhotos)
+            } else {
+                bucketFilteredIds
             }
             val totalToIndex = targetIds.size
 
             if (totalToIndex == 0) {
-                Log.i(TAG, "Indeks tamamen guncel (yeni/degisen fotograf yok).")
+                Log.i(TAG, "Secili kapsam tamamen guncel (bucketId=$targetBucketId).")
                 return Result.success(
                     workDataOf(
                         KEY_PROCESSED to 0,
@@ -147,7 +155,7 @@ class PhotoIndexWorker(
             val totalMs = SystemClock.elapsedRealtime() - startMs
             Log.i(
                 TAG,
-                "Indeksleme tamamlandi: islenen=$processed/$totalToIndex | hatali=$failed | sure=${totalMs}ms"
+                "Indeksleme tamamlandi (bucketId=$targetBucketId): islenen=$processed/$totalToIndex | hatali=$failed | sure=${totalMs}ms"
             )
 
             Result.success(
@@ -205,6 +213,7 @@ class PhotoIndexWorker(
         const val UNLIMITED = -1
 
         const val KEY_MAX_PHOTOS = "max_photos"
+        const val KEY_BUCKET_ID = "bucket_id"
         const val KEY_PROCESSED = "processed"
         const val KEY_TOTAL = "total"
         const val KEY_FAILED = "failed"

@@ -92,8 +92,39 @@ class OnnxEngineInstrumentedTest {
             engine.closeAllSessions()
         }
     }
+    @Test
+    fun visionThreadKiyaslamasi2vs4() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dummyBitmap = Bitmap.createBitmap(224, 224, Bitmap.Config.ARGB_8888)
+        val runs = 10
+
+        try {
+            for (threads in listOf(2, 4)) {
+                val engine = OnnxEmbeddingEngine(context, intraOpThreads = threads)
+                try {
+                    // 1 isinma turu (session acilis suresini olcum disi birak)
+                    engine.encodeImage(dummyBitmap)
+
+                    val totalMs = measureTimeMillis {
+                        repeat(runs) {
+                            engine.encodeImage(dummyBitmap)
+                        }
+                    }
+                    Log.i(
+                        "OnnxThreadBench",
+                        "VISION threads=$threads | ${runs} kosu toplam=${totalMs}ms | ortalama=${totalMs / runs}ms/foto"
+                    )
+                } finally {
+                    engine.closeAllSessions()
+                }
+            }
+        } finally {
+            dummyBitmap.recycle()
+        }
+    }
 
     companion object {
         private const val TAG = "OnnxSmokeTest"
     }
 }
+

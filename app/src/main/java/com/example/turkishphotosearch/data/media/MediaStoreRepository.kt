@@ -16,7 +16,9 @@ class MediaStoreRepository(private val context: Context) {
             MediaStore.Images.Media._ID,
             MediaStore.Images.Media.DISPLAY_NAME,
             MediaStore.Images.Media.DATE_ADDED,
-            MediaStore.Images.Media.DATE_MODIFIED
+            MediaStore.Images.Media.DATE_MODIFIED,
+            MediaStore.Images.Media.BUCKET_ID,
+            MediaStore.Images.Media.BUCKET_DISPLAY_NAME
         )
 
         val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} DESC"
@@ -32,12 +34,18 @@ class MediaStoreRepository(private val context: Context) {
             val nameColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
             val dateColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_ADDED)
             val modifiedColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_MODIFIED)
+            val bucketIdColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.BUCKET_ID)
+            val bucketNameColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
 
             while (cursor.moveToNext()) {
                 val id = cursor.getLong(idColumn)
                 val name = cursor.getString(nameColumn) ?: "isimsiz"
                 val dateAdded = cursor.getLong(dateColumn)
                 val dateModified = cursor.getLong(modifiedColumn)
+                val bucketId = if (cursor.isNull(bucketIdColumn)) 0L else cursor.getLong(bucketIdColumn)
+                val bucketName = cursor.getString(bucketNameColumn)
+                    ?.takeIf { it.isNotBlank() }
+                    ?: "Diğer"
                 val contentUri = ContentUris.withAppendedId(collection, id)
 
                 photos.add(
@@ -46,7 +54,9 @@ class MediaStoreRepository(private val context: Context) {
                         uri = contentUri,
                         displayName = name,
                         dateAdded = dateAdded,
-                        dateModified = dateModified
+                        dateModified = dateModified,
+                        bucketId = bucketId,
+                        bucketName = bucketName
                     )
                 )
             }

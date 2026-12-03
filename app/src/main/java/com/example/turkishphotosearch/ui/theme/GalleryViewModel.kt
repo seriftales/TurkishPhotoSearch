@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.work.WorkInfo
 import com.example.turkishphotosearch.data.local.AppDatabase
 import com.example.turkishphotosearch.data.media.MediaStoreRepository
+import com.example.turkishphotosearch.data.media.PhotoFolder
 import com.example.turkishphotosearch.data.media.PhotoItem
 import com.example.turkishphotosearch.data.search.PhotoSearchRepository
 import com.example.turkishphotosearch.work.IndexScheduler
@@ -30,6 +31,9 @@ data class GalleryUiState(
     val isSearching: Boolean = false,
     val isLoadingGallery: Boolean = false,
     val isIndexing: Boolean = false,
+    val folders: List<PhotoFolder> = emptyList(),
+    val selectedBucketId: Long = PhotoItem.ALL_BUCKETS_ID,
+    val selectedFolderName: String = "Tüm Galeri",
     val totalGalleryPhotos: Int = 0,
     val indexedPhotoCount: Int = 0,
     val lastSearchDurationMs: Long? = null,
@@ -46,19 +50,25 @@ data class GalleryUiState(
 class GalleryViewModel(context: Context) : ViewModel() {
 
     private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val mediaRepo = MediaStoreRepository(appContext)
     private val dao = AppDatabase.getInstance(appContext).photoIndexDao()
     private val searchRepo = PhotoSearchRepository(appContext)
 
-    private val _uiState = MutableStateFlow(GalleryUiState())
+    private val _uiState = MutableStateFlow(
+        GalleryUiState(
+            selectedBucketId = prefs.getLong(KEY_SELECTED_BUCKET, PhotoItem.ALL_BUCKETS_ID)
+        )
+    )
     val uiState: StateFlow<GalleryUiState> = _uiState.asStateFlow()
 
     private var allPhotos: List<PhotoItem> = emptyList()
     private var photosById: Map<Long, PhotoItem> = emptyMap()
+    private var indexedIdSet: Set<Long> = emptySet()
     private var searchJob: Job? = null
 
     init {
-        observeIndexedCount()
+        observeIndexedIds()
         observeIndexingWork()
     }
 
@@ -70,14 +80,31 @@ class GalleryViewModel(context: Context) : ViewModel() {
                 allPhotos = loaded
                 photosById = loaded.associateBy { it.id }
 
+                val folderList = buildFolderList(loaded)
+                val savedBucket = _uiState.value.selectedBucketId
+                val validBucket = if (folderList.any { it.bucketId == savedBucket }) {
+                    savedBucket
+                } else {
+                    prefs.edit().putLong(KEY_SELECTED_BUCKET, PhotoItem.ALL_BUCKETS_ID).apply()
+                    PhotoItem.ALL_BUCKETS_ID
+                }
+
+                val selectedFolder = folderList.firstOrNull { it.bucketId == validBucket }
+                val scopedPhotos = filterPhotosByBucket(loaded, validBucket)
+                val scopedIndexed = scopedPhotos.count { it.id in indexedIdSet }
+
                 _uiState.update { state ->
                     state.copy(
                         isLoadingGallery = false,
-                        totalGalleryPhotos = loaded.size,
+                        folders = folderList,
+                        selectedBucketId = validBucket,
+                        selectedFolderName = selectedFolder?.name ?: "Tüm Galeri",
+                        totalGalleryPhotos = scopedPhotos.size,
+                        indexedPhotoCount = scopedIndexed,
                         displayedPhotos = if (state.isInSearchMode) {
                             state.displayedPhotos
                         } else {
-                            loaded.map { DisplayPhoto(photo = it) }
+                            scopedPhotos.map { DisplayPhoto(photo = it) }
                         }
                     )
                 }
@@ -92,6 +119,39 @@ class GalleryViewModel(context: Context) : ViewModel() {
         }
     }
 
+    fun selectFolder(bucketId: Long) {
+        if (bucketId == _uiState.value.selectedBucketId) return
+
+        prefs.edit().putLong(KEY_SELECTED_BUCKET, bucketId).apply()
+        searchJob?.cancel()
+
+        if (_uiState.value.isIndexing) {
+            IndexScheduler.cancelSync(appContext)
+        }
+
+        val scopedPhotos = filterPhotosByBucket(allPhotos, bucketId)
+        val scopedIndexed = scopedPhotos.count { it.id in indexedIdSet }
+        val folderName = _uiState.value.folders
+            .firstOrNull { it.bucketId == bucketId }
+            ?.name ?: "Tüm Galeri"
+
+        _uiState.update { state ->
+            state.copy(
+                selectedBucketId = bucketId,
+                selectedFolderName = folderName,
+                query = "",
+                activeSearchQuery = null,
+                isSearching = false,
+                lastSearchDurationMs = null,
+                totalGalleryPhotos = scopedPhotos.size,
+                indexedPhotoCount = scopedIndexed,
+                displayedPhotos = scopedPhotos.map { DisplayPhoto(photo = it) },
+                statusMessage = null,
+                errorMessage = null
+            )
+        }
+    }
+
     fun onQueryChange(newQuery: String) {
         _uiState.update { it.copy(query = newQuery, errorMessage = null) }
         if (newQuery.isBlank() && _uiState.value.isInSearchMode) {
@@ -100,24 +160,32 @@ class GalleryViewModel(context: Context) : ViewModel() {
     }
 
     fun submitSearch() {
-        val trimmed = _uiState.value.query.trim()
+        val stateSnapshot = _uiState.value
+        val trimmed = stateSnapshot.query.trim()
         if (trimmed.isEmpty()) {
             clearSearch()
             return
         }
 
-        if (_uiState.value.indexedPhotoCount == 0) {
+        if (stateSnapshot.indexedPhotoCount == 0) {
             _uiState.update {
                 it.copy(
-                    statusMessage = "Henüz indekslenmiş fotoğraf yok. Önce 'Başlat' ile indeksleme yap."
+                    statusMessage = "\"${stateSnapshot.selectedFolderName}\" içinde henüz indekslenmiş fotoğraf yok. Önce 'Başlat' ile indeksle."
                 )
             }
             return
         }
 
-        val pausedIndexing = _uiState.value.isIndexing
+        val pausedIndexing = stateSnapshot.isIndexing
         if (pausedIndexing) {
             IndexScheduler.cancelSync(appContext)
+        }
+
+        val selectedBucket = stateSnapshot.selectedBucketId
+        val allowedIds: Set<Long>? = if (selectedBucket == PhotoItem.ALL_BUCKETS_ID) {
+            null
+        } else {
+            filterPhotosByBucket(allPhotos, selectedBucket).map { it.id }.toHashSet()
         }
 
         searchJob?.cancel()
@@ -136,7 +204,10 @@ class GalleryViewModel(context: Context) : ViewModel() {
             }
 
             try {
-                val result = searchRepo.search(trimmed)
+                val result = searchRepo.search(
+                    query = trimmed,
+                    allowedMediaStoreIds = allowedIds
+                )
                 val matchedItems = result.matches.mapNotNull { match ->
                     photosById[match.mediaStoreId]?.let { photo ->
                         DisplayPhoto(photo = photo, score = match.score)
@@ -165,6 +236,7 @@ class GalleryViewModel(context: Context) : ViewModel() {
 
     fun clearSearch() {
         searchJob?.cancel()
+        val scopedPhotos = filterPhotosByBucket(allPhotos, _uiState.value.selectedBucketId)
         _uiState.update {
             it.copy(
                 query = "",
@@ -173,14 +245,17 @@ class GalleryViewModel(context: Context) : ViewModel() {
                 lastSearchDurationMs = null,
                 errorMessage = null,
                 statusMessage = null,
-                displayedPhotos = allPhotos.map { photo -> DisplayPhoto(photo = photo) }
+                displayedPhotos = scopedPhotos.map { photo -> DisplayPhoto(photo = photo) }
             )
         }
     }
 
     fun startIndexing() {
         _uiState.update { it.copy(errorMessage = null, statusMessage = null) }
-        IndexScheduler.enqueueSync(appContext)
+        IndexScheduler.enqueueSync(
+            context = appContext,
+            bucketId = _uiState.value.selectedBucketId
+        )
     }
 
     fun stopIndexing() {
@@ -190,10 +265,13 @@ class GalleryViewModel(context: Context) : ViewModel() {
         }
     }
 
-    private fun observeIndexedCount() {
+    private fun observeIndexedIds() {
         viewModelScope.launch {
-            dao.observeIndexedCount().collect { count ->
-                _uiState.update { it.copy(indexedPhotoCount = count) }
+            dao.observeIndexedIds().collect { ids ->
+                indexedIdSet = ids.toHashSet()
+                val scopedPhotos = filterPhotosByBucket(allPhotos, _uiState.value.selectedBucketId)
+                val scopedIndexed = scopedPhotos.count { it.id in indexedIdSet }
+                _uiState.update { it.copy(indexedPhotoCount = scopedIndexed) }
             }
         }
     }
@@ -230,7 +308,39 @@ class GalleryViewModel(context: Context) : ViewModel() {
         }
     }
 
+    private fun buildFolderList(photos: List<PhotoItem>): List<PhotoFolder> {
+        val grouped = photos
+            .groupBy { it.bucketId }
+            .map { (bucketId, items) ->
+                PhotoFolder(
+                    bucketId = bucketId,
+                    name = items.first().bucketName,
+                    photoCount = items.size
+                )
+            }
+            .sortedBy { it.name.lowercase() }
+
+        return listOf(
+            PhotoFolder(
+                bucketId = PhotoItem.ALL_BUCKETS_ID,
+                name = "Tüm Galeri",
+                photoCount = photos.size
+            )
+        ) + grouped
+    }
+
+    private fun filterPhotosByBucket(photos: List<PhotoItem>, bucketId: Long): List<PhotoItem> {
+        return if (bucketId == PhotoItem.ALL_BUCKETS_ID) {
+            photos
+        } else {
+            photos.filter { it.bucketId == bucketId }
+        }
+    }
+
     companion object {
+        private const val PREFS_NAME = "tps_prefs"
+        private const val KEY_SELECTED_BUCKET = "selected_bucket_id"
+
         fun factory(context: Context): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")

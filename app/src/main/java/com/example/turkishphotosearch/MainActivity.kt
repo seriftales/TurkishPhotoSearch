@@ -30,6 +30,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
@@ -37,6 +39,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -68,13 +72,16 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModelProvider
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.example.turkishphotosearch.data.media.PhotoFolder
 import com.example.turkishphotosearch.ui.DisplayPhoto
 import com.example.turkishphotosearch.ui.GalleryUiState
 import com.example.turkishphotosearch.ui.GalleryViewModel
 import com.example.turkishphotosearch.ui.theme.TurkishPhotoSearchTheme
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
+        installSplashScreen()
         super.onCreate(savedInstanceState)
         val viewModel = ViewModelProvider(
             this,
@@ -126,7 +133,7 @@ private fun GallerySearchScreen(viewModel: GalleryViewModel) {
                 OutlinedTextField(
                     value = uiState.query,
                     onValueChange = viewModel::onQueryChange,
-                    label = { Text("Türkçe ara (örn: ekran görüntüsü, sahil)") },
+                    label = { Text("Fotoğraflarda ara") },
                     singleLine = true,
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                     trailingIcon = {
@@ -159,7 +166,7 @@ private fun GallerySearchScreen(viewModel: GalleryViewModel) {
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(8.dp))
 
             if (!hasPermission) {
                 Box(
@@ -175,14 +182,25 @@ private fun GallerySearchScreen(viewModel: GalleryViewModel) {
                     }
                 }
             } else {
-                // 2) Canli Indeksleme Durum Karti
+                // 2) Klasor Secici
+                if (uiState.folders.isNotEmpty()) {
+                    FolderSelectorRow(
+                        folders = uiState.folders,
+                        selectedBucketId = uiState.selectedBucketId,
+                        selectedFolderName = uiState.selectedFolderName,
+                        totalInFolder = uiState.totalGalleryPhotos,
+                        onSelectFolder = viewModel::selectFolder
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
+
+                // 3) Canli Indeksleme Durum Karti
                 IndexingStatusCard(
                     uiState = uiState,
                     onStart = viewModel::startIndexing,
                     onStop = viewModel::stopIndexing
                 )
 
-                // Bilgi veya Hata Mesaji
                 uiState.statusMessage?.let { msg ->
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
@@ -202,12 +220,12 @@ private fun GallerySearchScreen(viewModel: GalleryViewModel) {
 
                 Spacer(modifier = Modifier.height(8.dp))
 
-                // 3) Ozet Baslik Satiri
+                // 4) Ozet Baslik Satiri
                 ResultHeaderRow(uiState = uiState, onClearSearch = viewModel::clearSearch)
 
                 Spacer(modifier = Modifier.height(8.dp))
 
-                // 4) Icerik Alani (Yukleniyor / Bos / 3 Sutunlu Izgara)
+                // 5) Icerik Alani
                 when {
                     uiState.isSearching -> {
                         Box(
@@ -243,7 +261,7 @@ private fun GallerySearchScreen(viewModel: GalleryViewModel) {
                                 text = if (uiState.isInSearchMode) {
                                     "\"${uiState.activeSearchQuery}\" için eşleşen fotoğraf bulunamadı."
                                 } else {
-                                    "Galeride fotoğraf bulunamadı."
+                                    "Bu klasörde fotoğraf bulunamadı."
                                 },
                                 style = MaterialTheme.typography.bodyMedium
                             )
@@ -285,6 +303,72 @@ private fun GallerySearchScreen(viewModel: GalleryViewModel) {
 }
 
 @Composable
+private fun FolderSelectorRow(
+    folders: List<PhotoFolder>,
+    selectedBucketId: Long,
+    selectedFolderName: String,
+    totalInFolder: Int,
+    onSelectFolder: (Long) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+
+    Box(modifier = Modifier.fillMaxWidth()) {
+        OutlinedButton(
+            onClick = { expanded = true },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Klasör: $selectedFolderName ($totalInFolder)",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Icon(
+                    imageVector = Icons.Default.ArrowDropDown,
+                    contentDescription = "Klasör seç"
+                )
+            }
+        }
+
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            modifier = Modifier.fillMaxWidth(0.9f)
+        ) {
+            folders.forEach { folder ->
+                val isSelected = folder.bucketId == selectedBucketId
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = "${folder.name} (${folder.photoCount})",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    trailingIcon = {
+                        if (isSelected) {
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = "Seçili"
+                            )
+                        }
+                    },
+                    onClick = {
+                        expanded = false
+                        onSelectFolder(folder.bucketId)
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun IndexingStatusCard(
     uiState: GalleryUiState,
     onStart: () -> Unit,
@@ -308,11 +392,13 @@ private fun IndexingStatusCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = when {
-                            uiState.isIndexing -> "İndeksleniyor..."
-                            isComplete -> "Galeri tamamen indekslendi"
+                            uiState.isIndexing -> "${uiState.selectedFolderName} indeksleniyor..."
+                            isComplete -> "${uiState.selectedFolderName} tamamen indekslendi"
                             else -> "İndeksleme hazır"
                         },
-                        style = MaterialTheme.typography.labelLarge
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = "${uiState.indexedPhotoCount} / ${uiState.totalGalleryPhotos} fotoğraf aranabilir",
@@ -326,7 +412,7 @@ private fun IndexingStatusCard(
                     OutlinedButton(onClick = onStop) {
                         Text("Durdur")
                     }
-                } else if (!isComplete) {
+                } else if (!isComplete && uiState.totalGalleryPhotos > 0) {
                     Button(onClick = onStart) {
                         Text(if (uiState.indexedPhotoCount > 0) "Devam Et" else "Başlat")
                     }
@@ -358,7 +444,7 @@ private fun ResultHeaderRow(
             val msPart = uiState.lastSearchDurationMs?.let { " (${it} ms)" } ?: ""
             "\"${uiState.activeSearchQuery}\": ${uiState.displayedPhotos.size} sonuç$msPart"
         } else {
-            "Tüm fotoğraflar: ${uiState.totalGalleryPhotos}"
+            "${uiState.selectedFolderName}: ${uiState.totalGalleryPhotos} fotoğraf"
         }
 
         Text(
@@ -372,7 +458,7 @@ private fun ResultHeaderRow(
         if (uiState.isInSearchMode) {
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-                text = "Galeriye dön",
+                text = "Klasöre dön",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.clickable(onClick = onClearSearch)
@@ -409,7 +495,6 @@ private fun PhotoGridTile(
             modifier = Modifier.fillMaxSize()
         )
 
-        // Arama modunda benzerlik skorunu kucuk rozet olarak goster
         item.score?.let { score ->
             Text(
                 text = "%.2f".format(score),
@@ -434,7 +519,6 @@ private fun FullScreenPhotoDialog(
     context: Context,
     onDismiss: () -> Unit
 ) {
-    // 64MP ham fotografi RAM'e tam acmadan keskin onizleme icin 1600px ile sinirla
     val fullRequest = remember(item.photo.uri) {
         ImageRequest.Builder(context)
             .data(item.photo.uri)
