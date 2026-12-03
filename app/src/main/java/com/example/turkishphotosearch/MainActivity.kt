@@ -21,6 +21,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.turkishphotosearch.data.media.MediaStoreRepository
 import com.example.turkishphotosearch.data.media.PhotoItem
 import com.example.turkishphotosearch.ui.theme.TurkishPhotoSearchTheme
@@ -102,16 +103,29 @@ fun GallerySearchShell() {
                 )
                 Spacer(modifier = Modifier.height(8.dp))
 
+                val context = LocalContext.current
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(3),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    items(photos, key = { it.id }) { photo ->
+                    items(photos,
+                        key = { it.id } ,
+                        contentType = { "gallery_photo" }
+                    ) { photo ->
+
+                        val imageRequest = remember(photo.uri) {
+                            ImageRequest.Builder(context)
+                                .data(photo.uri)
+                                .size(300)
+                                .allowRgb565(true)
+                                .crossfade(false)
+                                .build()
+                        }
                         AsyncImage(
-                            model = photo.uri,
-                            contentDescription = photo.displayName,
+                            model = imageRequest,
+                            contentDescription = null,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
                                 .fillMaxWidth()
