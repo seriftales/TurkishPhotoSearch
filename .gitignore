@@ -22,3 +22,8 @@ app/src/main/assets/models/
 
 tools/.venv/
 tools/__pycache__/
+
+keystore/
+*.jks
+*.keystore
+keystore.properties
