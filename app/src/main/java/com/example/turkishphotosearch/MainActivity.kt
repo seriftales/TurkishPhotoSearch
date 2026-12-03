@@ -1,6 +1,7 @@
 package com.example.turkishphotosearch
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -8,65 +9,105 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.ViewModelProvider
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
-import com.example.turkishphotosearch.data.media.MediaStoreRepository
-import com.example.turkishphotosearch.data.media.PhotoItem
+import com.example.turkishphotosearch.ui.DisplayPhoto
+import com.example.turkishphotosearch.ui.GalleryUiState
+import com.example.turkishphotosearch.ui.GalleryViewModel
 import com.example.turkishphotosearch.ui.theme.TurkishPhotoSearchTheme
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val viewModel = ViewModelProvider(
+            this,
+            GalleryViewModel.factory(applicationContext)
+        )[GalleryViewModel::class.java]
+
         setContent {
             TurkishPhotoSearchTheme {
-                GallerySearchShell()
+                GallerySearchScreen(viewModel = viewModel)
             }
         }
     }
 }
 
 @Composable
-fun GallerySearchShell() {
+private fun GallerySearchScreen(viewModel: GalleryViewModel) {
     val context = LocalContext.current
-    val repository = remember { MediaStoreRepository(context) }
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val uiState by viewModel.uiState.collectAsState()
+    var selectedPhoto by remember { mutableStateOf<DisplayPhoto?>(null) }
 
-    val requiredPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        Manifest.permission.READ_MEDIA_IMAGES
-    } else {
-        Manifest.permission.READ_EXTERNAL_STORAGE
-    }
-
-    var hasPermission by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(context, requiredPermission) ==
-                    PackageManager.PERMISSION_GRANTED
-        )
-    }
-
-    var query by remember { mutableStateOf("") }
-    var photos by remember { mutableStateOf<List<PhotoItem>>(emptyList()) }
+    val permissionsToRequest = remember { galleryPermissionsForApiLevel() }
+    var hasPermission by remember { mutableStateOf(hasGalleryAccess(context)) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        hasPermission = granted
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        hasPermission = hasGalleryAccess(context)
     }
 
     LaunchedEffect(hasPermission) {
         if (hasPermission) {
-            photos = repository.getAllPhotos()
+            viewModel.loadGallery()
         }
     }
 
@@ -77,63 +118,409 @@ fun GallerySearchShell() {
                 .fillMaxSize()
                 .padding(12.dp)
         ) {
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                label = { Text("Türkçe istem girin (örn: sahilde gün batımı)") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
+            // 1) Turkce Arama Cubugu + Ara Butonu
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = uiState.query,
+                    onValueChange = viewModel::onQueryChange,
+                    label = { Text("Türkçe ara (örn: ekran görüntüsü, sahil)") },
+                    singleLine = true,
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    trailingIcon = {
+                        if (uiState.query.isNotEmpty()) {
+                            IconButton(onClick = { viewModel.clearSearch() }) {
+                                Icon(Icons.Default.Clear, contentDescription = "Temizle")
+                            }
+                        }
+                    },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(
+                        onSearch = {
+                            keyboardController?.hide()
+                            viewModel.submitSearch()
+                        }
+                    ),
+                    modifier = Modifier.weight(1f)
+                )
 
-            Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+
+                Button(
+                    onClick = {
+                        keyboardController?.hide()
+                        viewModel.submitSearch()
+                    },
+                    enabled = hasPermission && !uiState.isSearching && uiState.query.isNotBlank()
+                ) {
+                    Text("Ara")
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
 
             if (!hasPermission) {
                 Box(
                     modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center
                 ) {
-                    Button(onClick = { permissionLauncher.launch(requiredPermission) }) {
-                        Text("Galeri İzni Ver")
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("Fotoğraflarını çevrimdışı aramak için galeri izni gerekli.")
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Button(onClick = { permissionLauncher.launch(permissionsToRequest) }) {
+                            Text("Galeri İzni Ver")
+                        }
                     }
                 }
             } else {
-                Text(
-                    text = "Bulunan fotoğraf: ${photos.size}",
-                    style = MaterialTheme.typography.labelLarge
+                // 2) Canli Indeksleme Durum Karti
+                IndexingStatusCard(
+                    uiState = uiState,
+                    onStart = viewModel::startIndexing,
+                    onStop = viewModel::stopIndexing
                 )
+
+                // Bilgi veya Hata Mesaji
+                uiState.statusMessage?.let { msg ->
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                uiState.errorMessage?.let { err ->
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = err,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+
                 Spacer(modifier = Modifier.height(8.dp))
 
-                val context = LocalContext.current
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(3),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    items(photos,
-                        key = { it.id } ,
-                        contentType = { "gallery_photo" }
-                    ) { photo ->
+                // 3) Ozet Baslik Satiri
+                ResultHeaderRow(uiState = uiState, onClearSearch = viewModel::clearSearch)
 
-                        val imageRequest = remember(photo.uri) {
-                            ImageRequest.Builder(context)
-                                .data(photo.uri)
-                                .size(300)
-                                .allowRgb565(true)
-                                .crossfade(false)
-                                .build()
+                Spacer(modifier = Modifier.height(8.dp))
+
+                // 4) Icerik Alani (Yukleniyor / Bos / 3 Sutunlu Izgara)
+                when {
+                    uiState.isSearching -> {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                CircularProgressIndicator()
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Text(
+                                    text = "Anlamsal arama yapılıyor...",
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            }
                         }
-                        AsyncImage(
-                            model = imageRequest,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .aspectRatio(1f)
+                    }
+
+                    uiState.isLoadingGallery -> {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator()
+                        }
+                    }
+
+                    uiState.displayedPhotos.isEmpty() -> {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (uiState.isInSearchMode) {
+                                    "\"${uiState.activeSearchQuery}\" için eşleşen fotoğraf bulunamadı."
+                                } else {
+                                    "Galeride fotoğraf bulunamadı."
+                                },
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                    }
+
+                    else -> {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(3),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            items(
+                                items = uiState.displayedPhotos,
+                                key = { it.photo.id },
+                                contentType = { "gallery_photo" }
+                            ) { item ->
+                                PhotoGridTile(
+                                    item = item,
+                                    context = context,
+                                    onClick = { selectedPhoto = item }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    selectedPhoto?.let { photo ->
+        FullScreenPhotoDialog(
+            item = photo,
+            context = context,
+            onDismiss = { selectedPhoto = null }
+        )
+    }
+}
+
+@Composable
+private fun IndexingStatusCard(
+    uiState: GalleryUiState,
+    onStart: () -> Unit,
+    onStop: () -> Unit
+) {
+    val isComplete = uiState.totalGalleryPhotos > 0 &&
+            uiState.indexedPhotoCount >= uiState.totalGalleryPhotos
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant
+        )
+    ) {
+        Column(modifier = Modifier.padding(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = when {
+                            uiState.isIndexing -> "İndeksleniyor..."
+                            isComplete -> "Galeri tamamen indekslendi"
+                            else -> "İndeksleme hazır"
+                        },
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    Text(
+                        text = "${uiState.indexedPhotoCount} / ${uiState.totalGalleryPhotos} fotoğraf aranabilir",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(8.dp))
+
+                if (uiState.isIndexing) {
+                    OutlinedButton(onClick = onStop) {
+                        Text("Durdur")
+                    }
+                } else if (!isComplete) {
+                    Button(onClick = onStart) {
+                        Text(if (uiState.indexedPhotoCount > 0) "Devam Et" else "Başlat")
+                    }
+                }
+            }
+
+            if (uiState.totalGalleryPhotos > 0 && (!isComplete || uiState.isIndexing)) {
+                Spacer(modifier = Modifier.height(6.dp))
+                LinearProgressIndicator(
+                    progress = { uiState.indexingProgress },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ResultHeaderRow(
+    uiState: GalleryUiState,
+    onClearSearch: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        val summary = if (uiState.isInSearchMode) {
+            val msPart = uiState.lastSearchDurationMs?.let { " (${it} ms)" } ?: ""
+            "\"${uiState.activeSearchQuery}\": ${uiState.displayedPhotos.size} sonuç$msPart"
+        } else {
+            "Tüm fotoğraflar: ${uiState.totalGalleryPhotos}"
+        }
+
+        Text(
+            text = summary,
+            style = MaterialTheme.typography.labelLarge,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+
+        if (uiState.isInSearchMode) {
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = "Galeriye dön",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.clickable(onClick = onClearSearch)
+            )
+        }
+    }
+}
+
+@Composable
+private fun PhotoGridTile(
+    item: DisplayPhoto,
+    context: Context,
+    onClick: () -> Unit
+) {
+    val imageRequest = remember(item.photo.uri) {
+        ImageRequest.Builder(context)
+            .data(item.photo.uri)
+            .size(300)
+            .allowRgb565(true)
+            .crossfade(false)
+            .build()
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(1f)
+            .clickable(onClick = onClick)
+    ) {
+        AsyncImage(
+            model = imageRequest,
+            contentDescription = item.photo.displayName,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize()
+        )
+
+        // Arama modunda benzerlik skorunu kucuk rozet olarak goster
+        item.score?.let { score ->
+            Text(
+                text = "%.2f".format(score),
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.White,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(4.dp)
+                    .background(
+                        color = Color.Black.copy(alpha = 0.65f),
+                        shape = RoundedCornerShape(4.dp)
+                    )
+                    .padding(horizontal = 4.dp, vertical = 2.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun FullScreenPhotoDialog(
+    item: DisplayPhoto,
+    context: Context,
+    onDismiss: () -> Unit
+) {
+    // 64MP ham fotografi RAM'e tam acmadan keskin onizleme icin 1600px ile sinirla
+    val fullRequest = remember(item.photo.uri) {
+        ImageRequest.Builder(context)
+            .data(item.photo.uri)
+            .size(1600)
+            .crossfade(true)
+            .build()
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = Color.Black
+        ) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                AsyncImage(
+                    model = fullRequest,
+                    contentDescription = item.photo.displayName,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize()
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.TopCenter)
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = item.photo.displayName,
+                            color = Color.White,
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        item.score?.let { score ->
+                            Text(
+                                text = "Benzerlik skoru: %.4f".format(score),
+                                color = Color.LightGray,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+
+                    IconButton(onClick = onDismiss) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Kapat",
+                            tint = Color.White,
+                            modifier = Modifier.size(24.dp)
                         )
                     }
                 }
             }
         }
+    }
+}
+
+private fun galleryPermissionsForApiLevel(): Array<String> = when {
+    Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> arrayOf(
+        Manifest.permission.READ_MEDIA_IMAGES,
+        Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
+    )
+    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> arrayOf(
+        Manifest.permission.READ_MEDIA_IMAGES
+    )
+    else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+}
+
+private fun hasGalleryAccess(context: Context): Boolean {
+    fun granted(permission: String): Boolean =
+        ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+
+    return when {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE ->
+            granted(Manifest.permission.READ_MEDIA_IMAGES) ||
+                    granted(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
+            granted(Manifest.permission.READ_MEDIA_IMAGES)
+        else ->
+            granted(Manifest.permission.READ_EXTERNAL_STORAGE)
     }
 }
