@@ -78,6 +78,14 @@ import com.example.turkishphotosearch.ui.GalleryUiState
 import com.example.turkishphotosearch.ui.GalleryViewModel
 import com.example.turkishphotosearch.ui.theme.TurkishPhotoSearchTheme
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Image
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -90,12 +98,27 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             TurkishPhotoSearchTheme {
-                GallerySearchScreen(viewModel = viewModel)
+                var showBrandSplash by remember { mutableStateOf(true) }
+
+                LaunchedEffect(Unit) {
+                    delay(850)
+                    showBrandSplash = false
+                }
+
+                Box(modifier = Modifier.fillMaxSize()) {
+                    GallerySearchScreen(viewModel = viewModel)
+
+                    AnimatedVisibility(
+                        visible = showBrandSplash,
+                        exit = fadeOut(animationSpec = tween(durationMillis = 350))
+                    ) {
+                        SplashOverlay()
+                    }
+                }
             }
         }
     }
 }
-
 @Composable
 private fun GallerySearchScreen(viewModel: GalleryViewModel) {
     val context = LocalContext.current
@@ -606,5 +629,30 @@ private fun hasGalleryAccess(context: Context): Boolean {
             granted(Manifest.permission.READ_MEDIA_IMAGES)
         else ->
             granted(Manifest.permission.READ_EXTERNAL_STORAGE)
+    }
+}
+@Composable
+private fun SplashOverlay() {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF140E24)),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Image(
+                painter = painterResource(id = R.drawable.ic_tps_splash),
+                contentDescription = "TPS Logo",
+                modifier = Modifier.size(128.dp)
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+            Text(
+                text = "Turkish Photo Search",
+                color = Color(0xFF34D399),
+                fontSize = 22.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.5.sp
+            )
+        }
     }
 }
