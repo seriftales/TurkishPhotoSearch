@@ -70,7 +70,7 @@ app/src/
 └── test/                                # Tokenizer ve adaptif arama testleri
 ```
 ## Uygulama Görüntüleri 
-<img width="799" height="1599" alt="1tps" src="https://github.com/user-attachments/assets/8701c230-9b14-4823-8cf5-0093a249d81a" />
-<img width="798" height="1600" alt="2tps" src="https://github.com/user-attachments/assets/2959a134-9f73-4f49-bb51-e317b48148ee" />
-<img width="794" height="1600" alt="3tps" src="https://github.com/user-attachments/assets/875352dc-8a5c-4b0d-b09c-47ae1ca58ffa" />
-<img width="792" height="1600" alt="4tps" src="https://github.com/user-attachments/assets/10b9a36e-b63c-4fe9-9692-d440532870ab" />
+<img width="400" height="800" alt="1tps" src="https://github.com/user-attachments/assets/8701c230-9b14-4823-8cf5-0093a249d81a" />
+<img width="400" height="800" alt="2tps" src="https://github.com/user-attachments/assets/2959a134-9f73-4f49-bb51-e317b48148ee" />
+<img width="400" height="800" alt="3tps" src="https://github.com/user-attachments/assets/875352dc-8a5c-4b0d-b09c-47ae1ca58ffa" />
+<img width="400" height="800" alt="4tps" src="https://github.com/user-attachments/assets/10b9a36e-b63c-4fe9-9692-d440532870ab" />
