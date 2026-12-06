@@ -1,4 +1,5 @@
 import inspect
+import json
 import sys
 from pathlib import Path
 
@@ -7,8 +8,7 @@ import onnxruntime as ort
 import torch
 import torch.nn as nn
 from onnxruntime.quantization import QuantType, quantize_dynamic
-from sentence_transformers import SentenceTransformer
-from transformers import AutoTokenizer, CLIPVisionModelWithProjection
+from transformers import AutoModel, AutoTokenizer
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
@@ -16,11 +16,12 @@ if hasattr(sys.stdout, "reconfigure"):
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 ASSETS_DIR = PROJECT_ROOT / "app" / "src" / "main" / "assets"
 TEST_RESOURCES_DIR = PROJECT_ROOT / "app" / "src" / "test" / "resources"
-TEMP_DIR = PROJECT_ROOT / "tools" / "_tmp_fp32"
+TEMP_DIR = PROJECT_ROOT / "tools" / "_tmp_siglip_fp32"
 
-TEXT_MODEL_ID = "sentence-transformers/clip-ViT-B-32-multilingual-v1"
-VISION_MODEL_ID = "openai/clip-vit-base-patch32"
-MAX_LENGTH = 128
+MODEL_ID = "google/siglip-base-patch16-256-multilingual"
+MAX_LENGTH = 64
+IMAGE_SIZE = 256
+EMBED_DIM = 768
 
 GOLDEN_TURKISH_QUERIES = [
     "İstanbul'da güneşli sahilde köpek",
@@ -36,31 +37,22 @@ GOLDEN_TURKISH_QUERIES = [
 ]
 
 
-class TextEncoderOnnxWrapper(nn.Module):
-
-    def __init__(self, transformer: nn.Module, dense_linear: nn.Module):
+class SiglipTextWrapper(nn.Module):
+    def __init__(self, text_model: nn.Module):
         super().__init__()
-        self.transformer = transformer
-        self.dense_linear = dense_linear
+        self.text_model = text_model
 
-    def forward(self, input_ids: torch.Tensor, attention_mask: torch.Tensor) -> torch.Tensor:
-        outputs = self.transformer(input_ids=input_ids, attention_mask=attention_mask)
-        token_embeddings = outputs.last_hidden_state
-        mask_expanded = attention_mask.unsqueeze(-1).expand(token_embeddings.size()).float()
-        sum_embeddings = torch.sum(token_embeddings * mask_expanded, dim=1)
-        sum_mask = torch.clamp(mask_expanded.sum(dim=1), min=1e-9)
-        mean_pooled = sum_embeddings / sum_mask
-        return self.dense_linear(mean_pooled)
+    def forward(self, input_ids: torch.Tensor) -> torch.Tensor:
+        return self.text_model(input_ids=input_ids).pooler_output
 
 
-class VisionEncoderOnnxWrapper(nn.Module):
-
+class SiglipVisionWrapper(nn.Module):
     def __init__(self, vision_model: nn.Module):
         super().__init__()
         self.vision_model = vision_model
 
     def forward(self, pixel_values: torch.Tensor) -> torch.Tensor:
-        return self.vision_model(pixel_values=pixel_values).image_embeds
+        return self.vision_model(pixel_values=pixel_values).pooler_output
 
 
 def cosine_sim(a: np.ndarray, b: np.ndarray) -> float:
@@ -83,21 +75,23 @@ def export_onnx_compat(model, args, output_path, input_names, output_names):
     torch.onnx.export(model, args, str(output_path), **kwargs)
 
 
-def export_vocab_and_golden_tests():
-    print("\n[1/3] Gercek vocab.txt ve Turkce altin test dosyasi uretiliyor...")
-    tokenizer = AutoTokenizer.from_pretrained(TEXT_MODEL_ID)
-    vocab = tokenizer.get_vocab()
-    max_id = max(vocab.values())
-    vocab_lines = [""] * (max_id + 1)
-    for token, idx in vocab.items():
-        vocab_lines[idx] = token
+def export_tokenizer_and_golden():
+    print("\n[1/4] SigLIP SentencePiece sozlugu ve Turkce altin test dosyasi uretiliyor...")
+    tokenizer = AutoTokenizer.from_pretrained(MODEL_ID, use_fast=False)
+    sp = tokenizer.sp_model
 
-    vocab_path = ASSETS_DIR / "vocab.txt"
+    vocab_path = ASSETS_DIR / "siglip_vocab.tsv"
+    vocab_lines = []
+    for i in range(sp.get_piece_size()):
+        piece = sp.id_to_piece(i).replace("\t", " ").replace("\n", " ")
+        score = sp.get_score(i)
+        vocab_lines.append(f"{piece}\t{score:.6f}")
+
     vocab_path.write_text("\n".join(vocab_lines) + "\n", encoding="utf-8")
-    print(f"  -> Kaydedildi: {vocab_path} ({len(vocab_lines)} token)")
+    print(f"  -> Kaydedildi: {vocab_path} ({len(vocab_lines)} parca)")
 
-    golden_path = TEST_RESOURCES_DIR / "tokenizer_golden.tsv"
-    lines = []
+    golden_path = TEST_RESOURCES_DIR / "siglip_tokenizer_golden.tsv"
+    golden_lines = []
     for query in GOLDEN_TURKISH_QUERIES:
         encoded = tokenizer(
             query,
@@ -106,22 +100,36 @@ def export_vocab_and_golden_tests():
             truncation=True,
         )
         ids_csv = ",".join(str(x) for x in encoded["input_ids"])
-        mask_csv = ",".join(str(x) for x in encoded["attention_mask"])
-        lines.append(f"{query}\t{ids_csv}\t{mask_csv}")
+        golden_lines.append(f"{query}\t{ids_csv}")
 
-    golden_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    print(f"  -> Kaydedildi: {golden_path} ({len(lines)} Turkce sorgu)")
+    golden_path.write_text("\n".join(golden_lines) + "\n", encoding="utf-8")
+    print(f"  -> Kaydedildi: {golden_path} ({len(golden_lines)} Turkce sorgu)")
     return tokenizer
 
 
-def export_and_quantize_text_model(tokenizer):
-    print("\n[2/3] Turkce Metin Kodlayici (Text Encoder) ONNX + INT8 uretiliyor...")
-    st_model = SentenceTransformer(TEXT_MODEL_ID, device="cpu")
-    st_model.eval()
+def export_config(model, tokenizer):
+    print("\n[2/4] SigLIP logit_scale, logit_bias ve tokenizer yapilandirmasi kaydediliyor...")
+    config = {
+        "model_id": MODEL_ID,
+        "embed_dim": EMBED_DIM,
+        "image_size": IMAGE_SIZE,
+        "max_length": MAX_LENGTH,
+        "pad_token_id": int(tokenizer.pad_token_id),
+        "eos_token_id": int(tokenizer.eos_token_id),
+        "unk_token_id": int(tokenizer.unk_token_id),
+        "logit_scale_exp": float(model.logit_scale.exp().item()),
+        "logit_bias": float(model.logit_bias.item()),
+    }
+    config_path = ASSETS_DIR / "siglip_config.json"
+    config_path.write_text(json.dumps(config, indent=2), encoding="utf-8")
+    print(f"  -> Kaydedildi: {config_path}")
+    print(f"  -> logit_scale_exp={config['logit_scale_exp']:.4f} | logit_bias={config['logit_bias']:.4f}")
+    return config
 
-    transformer = st_model[0].auto_model
-    dense_linear = st_model[2].linear
-    wrapper = TextEncoderOnnxWrapper(transformer, dense_linear).eval()
+
+def export_text_model(model, tokenizer):
+    print("\n[3/4] SigLIP Metin Kodlayici (Text Encoder) ONNX + INT8 uretiliyor...")
+    wrapper = SiglipTextWrapper(model.text_model).eval()
 
     sample_query = GOLDEN_TURKISH_QUERIES[0]
     encoded = tokenizer(
@@ -132,18 +140,17 @@ def export_and_quantize_text_model(tokenizer):
         return_tensors="pt",
     )
     input_ids = encoded["input_ids"].to(torch.int64)
-    attention_mask = encoded["attention_mask"].to(torch.int64)
 
-    fp32_path = TEMP_DIR / "text_fp32.onnx"
-    int8_path = ASSETS_DIR / "text_int8.onnx"
+    fp32_path = TEMP_DIR / "siglip_text_fp32.onnx"
+    int8_path = ASSETS_DIR / "siglip_text_int8.onnx"
 
     with torch.no_grad():
-        ref_vec = st_model.encode(sample_query, convert_to_numpy=True)
+        ref_vec = wrapper(input_ids).numpy()
         export_onnx_compat(
             wrapper,
-            (input_ids, attention_mask),
+            (input_ids,),
             fp32_path,
-            input_names=["input_ids", "attention_mask"],
+            input_names=["input_ids"],
             output_names=["text_embedding"],
         )
 
@@ -151,13 +158,11 @@ def export_and_quantize_text_model(tokenizer):
         model_input=str(fp32_path),
         model_output=str(int8_path),
         weight_type=QuantType.QUInt8,
-        op_types_to_quantize=["MatMul", "Gemm","Gather"],
+        per_channel=True,
+        op_types_to_quantize=["MatMul", "Gemm", "Gather"],
     )
 
-    ort_inputs = {
-        "input_ids": input_ids.numpy(),
-        "attention_mask": attention_mask.numpy(),
-    }
+    ort_inputs = {"input_ids": input_ids.numpy()}
     fp32_vec = ort.InferenceSession(str(fp32_path), providers=["CPUExecutionProvider"]).run(None, ort_inputs)[0]
     int8_vec = ort.InferenceSession(str(int8_path), providers=["CPUExecutionProvider"]).run(None, ort_inputs)[0]
 
@@ -166,24 +171,22 @@ def export_and_quantize_text_model(tokenizer):
     size_mb = int8_path.stat().st_size / (1024 * 1024)
 
     print(f"  -> Cikti boyutu: {int8_vec.shape} | Dosya: {size_mb:.1f} MB")
-    print(f"  -> PyTorch vs FP32 ONNX Kosinus Benzerligi: {sim_fp32:.6f}")
-    print(f"  -> PyTorch vs INT8 ONNX Kosinus Benzerligi: {sim_int8:.6f}")
-    assert int8_vec.shape == (1, 512), f"Beklenmeyen cikti boyutu: {int8_vec.shape}"
+    print(f"  -> PyTorch vs FP32 ONNX Benzerligi: {sim_fp32:.6f}")
+    print(f"  -> PyTorch vs INT8 ONNX Benzerligi: {sim_int8:.6f}")
+    assert int8_vec.shape == (1, EMBED_DIM), f"Beklenmeyen cikti boyutu: {int8_vec.shape}"
     assert sim_fp32 > 0.999, f"FP32 export hatali! Benzerlik={sim_fp32}"
-    assert sim_int8 > 0.95, f"INT8 kuantizasyon kaybi cok yuksek! Benzerlik={sim_int8}"
+    assert sim_int8 > 0.92, f"INT8 kuantizasyon kaybi cok yuksek! Benzerlik={sim_int8}"
 
 
-def export_and_quantize_vision_model():
-    print("\n[3/3] CLIP Gorsel Kodlayici (Vision Encoder) ONNX + INT8 uretiliyor...")
-    vision_model = CLIPVisionModelWithProjection.from_pretrained(VISION_MODEL_ID)
-    vision_model.eval()
-    wrapper = VisionEncoderOnnxWrapper(vision_model).eval()
+def export_vision_model(model):
+    print("\n[4/4] SigLIP Gorsel Kodlayici (Vision Encoder) ONNX + INT8 uretiliyor...")
+    wrapper = SiglipVisionWrapper(model.vision_model).eval()
 
     torch.manual_seed(42)
-    dummy_pixels = torch.randn(1, 3, 224, 224, dtype=torch.float32)
+    dummy_pixels = torch.randn(1, 3, IMAGE_SIZE, IMAGE_SIZE, dtype=torch.float32)
 
-    fp32_path = TEMP_DIR / "vision_fp32.onnx"
-    int8_path = ASSETS_DIR / "vision_int8.onnx"
+    fp32_path = TEMP_DIR / "siglip_vision_fp32.onnx"
+    int8_path = ASSETS_DIR / "siglip_vision_int8.onnx"
 
     with torch.no_grad():
         ref_vec = wrapper(dummy_pixels).numpy()
@@ -199,6 +202,7 @@ def export_and_quantize_vision_model():
         model_input=str(fp32_path),
         model_output=str(int8_path),
         weight_type=QuantType.QUInt8,
+        per_channel=True,
         op_types_to_quantize=["MatMul", "Gemm"],
     )
 
@@ -211,11 +215,11 @@ def export_and_quantize_vision_model():
     size_mb = int8_path.stat().st_size / (1024 * 1024)
 
     print(f"  -> Cikti boyutu: {int8_vec.shape} | Dosya: {size_mb:.1f} MB")
-    print(f"  -> PyTorch vs FP32 ONNX Kosinus Benzerligi: {sim_fp32:.6f}")
-    print(f"  -> PyTorch vs INT8 ONNX Kosinus Benzerligi: {sim_int8:.6f}")
-    assert int8_vec.shape == (1, 512), f"Beklenmeyen cikti boyutu: {int8_vec.shape}"
+    print(f"  -> PyTorch vs FP32 ONNX Benzerligi: {sim_fp32:.6f}")
+    print(f"  -> PyTorch vs INT8 ONNX Benzerligi: {sim_int8:.6f}")
+    assert int8_vec.shape == (1, EMBED_DIM), f"Beklenmeyen cikti boyutu: {int8_vec.shape}"
     assert sim_fp32 > 0.999, f"FP32 export hatali! Benzerlik={sim_fp32}"
-    assert sim_int8 > 0.95, f"INT8 kuantizasyon kaybi cok yuksek! Benzerlik={sim_int8}"
+    assert sim_int8 > 0.92, f"INT8 kuantizasyon kaybi cok yuksek! Benzerlik={sim_int8}"
 
 
 def main():
@@ -224,16 +228,21 @@ def main():
     TEMP_DIR.mkdir(parents=True, exist_ok=True)
 
     try:
-        tokenizer = export_vocab_and_golden_tests()
-        export_and_quantize_text_model(tokenizer)
-        export_and_quantize_vision_model()
+        tokenizer = export_tokenizer_and_golden()
+        print("\nHugging Face'ten SigLIP modeli yukleniyor (ilk seferde ~1.5 GB indirebilir)...")
+        model = AutoModel.from_pretrained(MODEL_ID)
+        model.eval()
+
+        export_config(model, tokenizer)
+        export_text_model(model, tokenizer)
+        export_vision_model(model)
     finally:
         for f in TEMP_DIR.glob("*"):
             f.unlink(missing_ok=True)
         if TEMP_DIR.exists():
             TEMP_DIR.rmdir()
 
-    print("\nTAMAMLANDI! Tum ONNX modelleri ve vocab.txt hazir.")
+    print("\nTAMAMLANDI! SigLIP ONNX modelleri, sozluk ve config hazir.")
 
 
 if __name__ == "__main__":

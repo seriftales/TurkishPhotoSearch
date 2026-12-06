@@ -9,6 +9,10 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -25,7 +29,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -63,12 +67,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.ViewModelProvider
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
@@ -77,15 +85,8 @@ import com.example.turkishphotosearch.ui.DisplayPhoto
 import com.example.turkishphotosearch.ui.GalleryUiState
 import com.example.turkishphotosearch.ui.GalleryViewModel
 import com.example.turkishphotosearch.ui.theme.TurkishPhotoSearchTheme
-import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.Image
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -119,6 +120,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 }
+
 @Composable
 private fun GallerySearchScreen(viewModel: GalleryViewModel) {
     val context = LocalContext.current
@@ -298,13 +300,14 @@ private fun GallerySearchScreen(viewModel: GalleryViewModel) {
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {
-                            items(
+                            itemsIndexed(
                                 items = uiState.displayedPhotos,
-                                key = { it.photo.id },
-                                contentType = { "gallery_photo" }
-                            ) { item ->
+                                key = { _, item -> item.photo.id },
+                                contentType = { _, _ -> "gallery_photo" }
+                            ) { index, item ->
                                 PhotoGridTile(
                                     item = item,
+                                    rank = if (uiState.isInSearchMode) index + 1 else null,
                                     context = context,
                                     onClick = { selectedPhoto = item }
                                 )
@@ -493,6 +496,7 @@ private fun ResultHeaderRow(
 @Composable
 private fun PhotoGridTile(
     item: DisplayPhoto,
+    rank: Int?,
     context: Context,
     onClick: () -> Unit
 ) {
@@ -518,19 +522,20 @@ private fun PhotoGridTile(
             modifier = Modifier.fillMaxSize()
         )
 
-        item.score?.let { score ->
+        rank?.let { r ->
             Text(
-                text = "%.2f".format(score),
-                style = MaterialTheme.typography.labelSmall,
-                color = Color.White,
+                text = "#$r",
+                color = Color(0xFF34D399),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(4.dp)
+                    .padding(6.dp)
                     .background(
-                        color = Color.Black.copy(alpha = 0.65f),
-                        shape = RoundedCornerShape(4.dp)
+                        color = Color(0xCC140E24),
+                        shape = RoundedCornerShape(6.dp)
                     )
-                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
             )
         }
     }
@@ -585,8 +590,8 @@ private fun FullScreenPhotoDialog(
                         )
                         item.score?.let { score ->
                             Text(
-                                text = "Benzerlik skoru: %.4f".format(score),
-                                color = Color.LightGray,
+                                text = "Benzerlik skoru: ${String.format(Locale.US, "%.4f", score)}",
+                                color = Color(0xFF34D399),
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }
@@ -631,6 +636,7 @@ private fun hasGalleryAccess(context: Context): Boolean {
             granted(Manifest.permission.READ_EXTERNAL_STORAGE)
     }
 }
+
 @Composable
 private fun SplashOverlay() {
     Box(

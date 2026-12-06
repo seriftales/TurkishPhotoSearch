@@ -1,6 +1,7 @@
 package com.example.turkishphotosearch.ml
 
 import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.sqrt
 
 class IndexedVector(
@@ -14,9 +15,9 @@ data class SearchMatch(
 )
 
 data class AdaptiveFilterConfig(
-    val hardMinScore: Float = 0.22f,
-    val madMultiplier: Float = 1.6f,
-    val dropFromTop: Float = 0.020f,
+    val hardMinScore: Float = 0.0015f,
+    val madMultiplier: Float = 2.0f,
+    val minRatioOfTop: Float = 0.25f,
     val minSampleSizeForStats: Int = 20,
     val topK: Int = 30
 )
@@ -45,7 +46,7 @@ class SemanticSearchEngine {
     fun search(
         queryEmbedding: FloatArray,
         indexedPhotos: List<IndexedVector>,
-        minScore: Float = 0.20f,
+        minScore: Float = 0.05f,
         topK: Int = 50
     ): List<SearchMatch> {
         return searchDetailed(
@@ -59,7 +60,7 @@ class SemanticSearchEngine {
     fun searchDetailed(
         queryEmbedding: FloatArray,
         indexedPhotos: List<IndexedVector>,
-        minScore: Float = 0.20f,
+        minScore: Float = 0.05f,
         topK: Int = 50
     ): SearchDetailedResult {
         if (indexedPhotos.isEmpty()) {
@@ -96,7 +97,7 @@ class SemanticSearchEngine {
         val allMatches = rankAll(queryEmbedding, indexedPhotos)
         val prelim = computeDiagnostics(allMatches, effectiveThreshold = config.hardMinScore)
 
-        val dropThreshold = prelim.max - config.dropFromTop
+        val ratioThreshold = prelim.max * config.minRatioOfTop
         val statThreshold = if (prelim.totalEvaluated >= config.minSampleSizeForStats) {
             prelim.median + config.madMultiplier * prelim.madSigma
         } else {
@@ -105,7 +106,7 @@ class SemanticSearchEngine {
 
         val effectiveThreshold = maxOf(
             config.hardMinScore,
-            dropThreshold,
+            ratioThreshold,
             statThreshold
         )
 
@@ -118,21 +119,26 @@ class SemanticSearchEngine {
             diagnostics = prelim.copy(effectiveThreshold = effectiveThreshold)
         )
     }
-
     private fun rankAll(
         queryEmbedding: FloatArray,
         indexedPhotos: List<IndexedVector>
     ): List<SearchMatch> {
         return indexedPhotos.map { photo ->
-            val similarity = VectorMath.cosineSimilarity(
+            val cosine = VectorMath.cosineSimilarity(
                 queryEmbedding,
                 photo.embedding
             )
+            val sigmoidScore = toSiglipProbability(cosine)
             SearchMatch(
                 mediaStoreId = photo.mediaStoreId,
-                score = similarity
+                score = sigmoidScore
             )
         }.sortedByDescending { it.score }
+    }
+
+    private fun toSiglipProbability(cosineSimilarity: Float): Float {
+        val logit = cosineSimilarity * SIGLIP_LOGIT_SCALE_EXP + SIGLIP_LOGIT_BIAS
+        return (1.0 / (1.0 + exp(-logit.toDouble()))).toFloat()
     }
 
     private fun computeDiagnostics(
@@ -205,5 +211,7 @@ class SemanticSearchEngine {
 
     companion object {
         private const val EPSILON = 1e-6f
+        private const val SIGLIP_LOGIT_SCALE_EXP = 110.9960f
+        private const val SIGLIP_LOGIT_BIAS = -12.8853f
     }
 }

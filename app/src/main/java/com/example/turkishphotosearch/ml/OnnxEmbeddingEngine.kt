@@ -5,7 +5,10 @@ import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.net.Uri
+import android.os.Build
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -13,7 +16,6 @@ import kotlinx.coroutines.withContext
 import java.nio.FloatBuffer
 import java.nio.LongBuffer
 import kotlin.math.sqrt
-
 
 class OnnxEmbeddingEngine(
     context: Context,
@@ -28,48 +30,45 @@ class OnnxEmbeddingEngine(
     private val sessionMutex = Mutex()
 
     @Volatile
-    private var tokenizer: WordPieceTokenizer? = null
+    private var tokenizer: SiglipTokenizer? = null
     private var textSession: OrtSession? = null
     private var visionSession: OrtSession? = null
 
     override suspend fun encodeText(turkishQuery: String): FloatArray = withContext(Dispatchers.Default) {
         sessionMutex.withLock {
             val tok = getOrLoadTokenizer()
-            val encoded = tok.tokenize(turkishQuery)
+            val inputIds = tok.encode(turkishQuery)
             val session = getOrOpenTextSessionLocked()
 
             val shape = longArrayOf(1L, MAX_SEQ_LENGTH.toLong())
-            OnnxTensor.createTensor(env, LongBuffer.wrap(encoded.inputIds), shape).use { idsTensor ->
-                OnnxTensor.createTensor(env, LongBuffer.wrap(encoded.attentionMask), shape).use { maskTensor ->
-                    val inputs = mapOf(
-                        "input_ids" to idsTensor,
-                        "attention_mask" to maskTensor,
-                    )
-                    session.run(inputs).use { result ->
-                        l2NormalizeStrict(extractFirstVector(result[0].value))
-                    }
+            OnnxTensor.createTensor(env, LongBuffer.wrap(inputIds), shape).use { idsTensor ->
+                session.run(mapOf("input_ids" to idsTensor)).use { result ->
+                    l2NormalizeStrict(extractFirstVector(result[0].value))
                 }
             }
         }
     }
 
     override suspend fun encodeImage(bitmap: Bitmap): FloatArray = withContext(Dispatchers.Default) {
-        val pixels = BitmapImageLoader.bitmapTo224x224Argb(bitmap)
-        encodeArgbPixels(pixels)
+        val tensorData = bitmapToSiglipNchwTensor(bitmap)
+        encodeVisionTensor(tensorData)
     }
 
     suspend fun encodeBitmap(bitmap: Bitmap): FloatArray = encodeImage(bitmap)
 
     suspend fun encodeImage(uri: Uri): FloatArray = withContext(Dispatchers.Default) {
-        val pixels = BitmapImageLoader.load224x224ArgbPixels(appContext, uri)
-        encodeArgbPixels(pixels)
+        val bitmap = decodeUriToBitmap(uri)
+        try {
+            val tensorData = bitmapToSiglipNchwTensor(bitmap)
+            encodeVisionTensor(tensorData)
+        } finally {
+            bitmap.recycle()
+        }
     }
 
-    private suspend fun encodeArgbPixels(pixels: IntArray): FloatArray = sessionMutex.withLock {
-        val tensorData: FloatArray = ClipImagePreprocessor.argbPixelsToNchwTensor(pixels)
+    private suspend fun encodeVisionTensor(tensorData: FloatArray): FloatArray = sessionMutex.withLock {
         val session = getOrOpenVisionSessionLocked()
-
-        val shape = longArrayOf(1L, 3L, 224L, 224L)
+        val shape = longArrayOf(1L, 3L, IMAGE_SIZE.toLong(), IMAGE_SIZE.toLong())
         OnnxTensor.createTensor(env, FloatBuffer.wrap(tensorData), shape).use { pixelTensor ->
             session.run(mapOf("pixel_values" to pixelTensor)).use { result ->
                 l2NormalizeStrict(extractFirstVector(result[0].value))
@@ -77,6 +76,57 @@ class OnnxEmbeddingEngine(
         }
     }
 
+    private fun decodeUriToBitmap(uri: Uri): Bitmap {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val source = ImageDecoder.createSource(appContext.contentResolver, uri)
+            ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                decoder.setTargetSize(IMAGE_SIZE, IMAGE_SIZE)
+            }
+        } else {
+            appContext.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream)
+            } ?: error("Gorsel acilamadi: $uri")
+        }
+    }
+
+    private fun bitmapToSiglipNchwTensor(source: Bitmap): FloatArray {
+        val scaled = if (source.width == IMAGE_SIZE && source.height == IMAGE_SIZE) {
+            source
+        } else {
+            Bitmap.createScaledBitmap(source, IMAGE_SIZE, IMAGE_SIZE, true)
+        }
+
+        val argbBitmap = if (scaled.config == Bitmap.Config.ARGB_8888) {
+            scaled
+        } else {
+            scaled.copy(Bitmap.Config.ARGB_8888, false)
+        }
+
+        val pixelCount = IMAGE_SIZE * IMAGE_SIZE
+        val pixels = IntArray(pixelCount)
+        argbBitmap.getPixels(pixels, 0, IMAGE_SIZE, 0, 0, IMAGE_SIZE, IMAGE_SIZE)
+
+        if (argbBitmap !== scaled) argbBitmap.recycle()
+        if (scaled !== source) scaled.recycle()
+
+        // SigLIP normalizasyonu: RGB kanallari [0, 255] -> [-1.0, 1.0] (NCHW duzeni)
+        val nchw = FloatArray(3 * pixelCount)
+        val gOffset = pixelCount
+        val bOffset = 2 * pixelCount
+
+        for (i in 0 until pixelCount) {
+            val px = pixels[i]
+            val r = (px shr 16) and 0xFF
+            val g = (px shr 8) and 0xFF
+            val b = px and 0xFF
+
+            nchw[i] = (r / 127.5f) - 1.0f
+            nchw[gOffset + i] = (g / 127.5f) - 1.0f
+            nchw[bOffset + i] = (b / 127.5f) - 1.0f
+        }
+        return nchw
+    }
 
     suspend fun releaseVisionSession() = withContext(Dispatchers.IO) {
         sessionMutex.withLock {
@@ -91,12 +141,13 @@ class OnnxEmbeddingEngine(
         }
     }
 
-    private fun getOrLoadTokenizer(): WordPieceTokenizer {
+    private fun getOrLoadTokenizer(): SiglipTokenizer {
         tokenizer?.let { return it }
-        val lines = appContext.assets.open( VOCAB_ASSET).bufferedReader(Charsets.UTF_8).use { it.readLines() }
-        return WordPieceTokenizer.fromVocabLines(lines, maxLength = MAX_SEQ_LENGTH).also {
-            tokenizer = it
-        }
+        return SiglipTokenizer.fromAssets(
+            context = appContext,
+            vocabAsset = VOCAB_ASSET,
+            configAsset = CONFIG_ASSET
+        ).also { tokenizer = it }
     }
 
     private fun getOrOpenTextSessionLocked(): OrtSession {
@@ -130,6 +181,7 @@ class OnnxEmbeddingEngine(
         visionSession?.close()
         visionSession = null
     }
+
     private fun extractFirstVector(value: Any?): FloatArray {
         val batch = value as? Array<*>
             ?: error("ONNX ciktisi beklenen 2B dizi degil: ${value?.javaClass?.simpleName}")
@@ -150,12 +202,14 @@ class OnnxEmbeddingEngine(
     }
 
     companion object {
-        const val EMBEDDING_DIM = 512
-        const val MAX_SEQ_LENGTH = 128
-        const val MODEL_VERSION = "clip-vit-b32-multilingual-v1-int8"
-        const val VOCAB_ASSET = "vocab.txt"
-        const val TEXT_MODEL_ASSET = "text_int8.onnx"
-        const val VISION_MODEL_ASSET = "vision_int8.onnx"
+        const val EMBEDDING_DIM = 768
+        const val MAX_SEQ_LENGTH = 64
+        const val IMAGE_SIZE = 256
+        const val MODEL_VERSION = "siglip-base-patch16-256-multilingual-int8"
+        const val VOCAB_ASSET = "siglip_vocab.tsv"
+        const val CONFIG_ASSET = "siglip_config.json"
+        const val TEXT_MODEL_ASSET = "siglip_text_int8.onnx"
+        const val VISION_MODEL_ASSET = "siglip_vision_int8.onnx"
 
         @Volatile
         private var INSTANCE: OnnxEmbeddingEngine? = null

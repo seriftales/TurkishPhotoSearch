@@ -10,35 +10,36 @@ class AdaptiveSearchTest {
     private val engine = SemanticSearchEngine()
     private val query = floatArrayOf(1f, 0f)
 
-    // Sorgu [1, 0] ile tam olarak 'score' kosinus benzerligi veren 2B birim vektor
-    private fun vectorWithScore(id: Long, score: Float): IndexedVector {
-        val y = sqrt((1.0 - score * score).coerceAtLeast(0.0)).toFloat()
-        return IndexedVector(mediaStoreId = id, embedding = floatArrayOf(score, y))
+    // Sorgu [1, 0] ile tam olarak 'cosine' benzerligi veren 2B birim vektor
+    private fun vectorWithCosine(id: Long, cosine: Float): IndexedVector {
+        val y = sqrt((1.0 - cosine * cosine).coerceAtLeast(0.0)).toFloat()
+        return IndexedVector(mediaStoreId = id, embedding = floatArrayOf(cosine, y))
     }
 
     @Test
     fun gucluZirvedeAlakasizKuyruguKesmeli() {
         val photos = mutableListOf<IndexedVector>()
-        // 3 guclu eslesme (kedi ornegi)
-        photos.add(vectorWithScore(1L, 0.275f))
-        photos.add(vectorWithScore(2L, 0.270f))
-        photos.add(vectorWithScore(3L, 0.262f))
-        // 30 arka plan gurultusu (0.19 - 0.235 arasi)
+        // 3 guclu eslesme (Sigmoid ~0.61, ~0.47, ~0.34)
+        photos.add(vectorWithCosine(1L, 0.120f))
+        photos.add(vectorWithCosine(2L, 0.115f))
+        photos.add(vectorWithCosine(3L, 0.110f))
+        // 30 arka plan gurultusu (Sigmoid < 0.0007)
         for (i in 0 until 30) {
-            val bgScore = 0.190f + (i / 29f) * 0.045f
-            photos.add(vectorWithScore(100L + i, bgScore))
+            val bgCosine = 0.020f + (i / 29f) * 0.030f
+            photos.add(vectorWithCosine(100L + i, bgCosine))
         }
 
         val result = engine.searchAdaptive(query, photos)
 
         assertEquals(3, result.matches.size)
         assertEquals(listOf(1L, 2L, 3L), result.matches.map { it.mediaStoreId })
-        assertTrue(result.diagnostics.effectiveThreshold >= 0.254f)
+        assertTrue(result.diagnostics.effectiveThreshold >= 0.15f)
     }
 
     @Test
     fun tumSkorlarTabanAltindaysaSifirSonucDonmeli() {
-        val photos = (1L..25L).map { id -> vectorWithScore(id, 0.15f + (id * 0.002f)) }
+        // Maksimum Sigmoid ~0.0002 (< 0.0015 hardMinScore)
+        val photos = (1L..25L).map { id -> vectorWithCosine(id, 0.010f + (id * 0.001f)) }
 
         val result = engine.searchAdaptive(query, photos)
 
@@ -48,20 +49,19 @@ class AdaptiveSearchTest {
     @Test
     fun kucukGalerideIstatistikBarajiDevreyeGirmemeli() {
         val photos = listOf(
-            vectorWithScore(1L, 0.260f),
-            vectorWithScore(2L, 0.245f),
-            vectorWithScore(3L, 0.225f)
+            vectorWithCosine(1L, 0.120f), // Sigmoid ~0.607
+            vectorWithCosine(2L, 0.110f), // Sigmoid ~0.337
+            vectorWithCosine(3L, 0.090f)  // Sigmoid ~0.052
         )
 
         val result = engine.searchAdaptive(query, photos)
 
-        // n=3 < 20 oldugu icin yalnizca max(0.22, 0.26 - 0.02 = 0.24) uygulanir
         assertEquals(listOf(1L, 2L), result.matches.map { it.mediaStoreId })
     }
 
     @Test
     fun tumFotograflarOzdesSkordaysaSifiraBolmeVeyaCokmeOlmamali() {
-        val photos = (1L..25L).map { id -> vectorWithScore(id, 0.250f) }
+        val photos = (1L..25L).map { id -> vectorWithCosine(id, 0.100f) }
 
         val result = engine.searchAdaptive(query, photos)
 
